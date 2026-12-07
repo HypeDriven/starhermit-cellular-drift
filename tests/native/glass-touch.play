@@ -1,0 +1,26 @@
+# viewport 390x844
+until 450 =Play
+frames 45
+touch =Play
+until 120 Choose a mode
+frames 25
+touch =Special dishes
+until 100 =Glass Sprint
+frames 25
+touch =Glass Sprint
+until 100 Touching the glass destroys your cell.
+frames 45
+save glass-sprint-start
+touch 387 425
+frames 26
+touch 387 425
+frames 26
+touch 387 425
+frames 26
+touch 387 425
+frames 26
+touch 387 425
+frames 26
+until 180 The glass burst your cell.
+frames 20
+save glass-sprint-hit

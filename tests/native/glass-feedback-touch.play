@@ -1,0 +1,46 @@
+# viewport 390x844
+until 450 =Play
+frames 36
+touch =Play
+until 120 =Special dishes
+frames 24
+touch =Special dishes
+until 100 =Glass Sprint
+frames 24
+touch =Glass Sprint
+until 100 =Hold Sprint
+frames 24
+save glass-feedback-start
+
+# Steer in open water and hold Sprint long enough to spend mass and shed several pellets.
+touch 195 235
+swipe 241 805 241 805 8
+expect Sprint ·
+save glass-feedback-sprint-release
+touch 280 425
+frames 6
+expect Sprint ·
+save glass-feedback-sprint-coast
+
+# Tap outward until the warning, steer back inward, then approach the wall again and collide.
+touch =Pause
+until 80 =Restart round
+frames 24
+touch =Restart round
+until 100 =Hold Sprint
+frames 24
+repeat 200 until Glass ahead.
+  touch 387 425
+  frames 12
+end
+save glass-feedback-warning
+touch 5 425
+frames 40
+expect =Pause
+save glass-feedback-turned
+repeat 260 until The glass burst your cell.
+  touch 387 425
+  frames 16
+end
+expect =Retry
+save glass-feedback-collision

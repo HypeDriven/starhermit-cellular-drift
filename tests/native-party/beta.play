@@ -1,0 +1,24 @@
+# viewport 390x844
+until 550 =Play
+frames 40
+touch =Play
+until 180 =Party Dish
+frames 30
+touch =Party Dish
+until 400 =Join party
+frames 80
+touch party-code-field
+frames 20
+type L00001
+frames 18
+touch =Join party
+until 550 2/2 players ready
+save guest-joined-room
+until 900 Team motes
+frames 35
+touch 22 421
+frames 14
+touch 210 316
+frames 16
+expect Team motes
+save guest-steered

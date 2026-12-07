@@ -1,6 +1,6 @@
 # Cellular Drift — Game Design Document (running spec)
 
-This document describes Cellular Drift as it ships today: a StarHermit engine script game (engine 1.55.0, host API 1.55), played natively by the StarHermit client and in browsers by the engine's web runtime. Present tense throughout; where the design calls for something the code does not yet do, it is listed under "Design intent not yet implemented" at the end and nowhere else.
+This document describes Cellular Drift as it ships today: a StarHermit engine script game (engine 1.58.0, host API 1.58), played natively by the StarHermit client and in browsers by the engine's web runtime. Present tense throughout; where the design calls for something the code does not yet do, it is listed under "Design intent not yet implemented" at the end and nowhere else.
 
 ## 1. Overview
 
@@ -21,7 +21,7 @@ This document describes Cellular Drift as it ships today: a StarHermit engine sc
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: name, description, owner, cover, `server=score-script.js`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, `engine.capabilities=platform,storage,clipboard`, `control.*` keys, `engine.group.*`, `engine.gamepad.*` |
+| `starhermit.txt` | Manifest: name, description, owner, cover, `server=score-script.js`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.58.0`, `engine.minor=58`, `engine.capabilities=platform,storage,clipboard`, `control.*` keys, `engine.group.*`, `engine.gamepad.*` |
 | `index.html`, `starhermit-files.json` | The engine's web loader page and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry: screen flow, `startRound` for every mode, steering (pointer, keys, stick), Split / Eject / Hint, per-tick stat diffs → audio and shake, music intensity and danger ping, results with progression, achievements, the device board and score posting, lifecycle |
 | `native/screens.ts` | Every screen and the HUD in `starhermit:ui`, the toast and caption strip, the results vignette and the drawn medal |
@@ -144,6 +144,15 @@ All modes funnel through `startRound(content, mode)`; `content.toConfig` turns a
 | Daily Challenge | `dailyFor(platform.now())`: one descriptor per UTC day of the platform clock (`serverNow`; the device's UTC date offline), `ranked: true` | arena 580–700, 130–170 motes, 3–6 rivals at skill 0.4–0.7, 2–6 barbs, 3 min, goal 140–220, theme by hash | `dailiesDone[day]` = best score, `dailyStreak {last, count}` (consecutive UTC days) |
 | Practice | Calm / Standard / Expert presets | 1/3/6 rivals at 0.25/0.5/0.75, 1/3/6 barbs, goals 100/160/220; never ranked | `practiceDone[id]` |
 | Challenge | Lean Drift (no eject), Sprint Culture (75 s), Crowded Dish (10 rivals), Barb Garden (12 barbs), Gentle Giant (no rival absorbs), Apex Culture (absorb 8) | per-item constraints via `ejectDisabled`, `durationTicks`, `noRivalAbsorb`, goal type | `challengeDone[id]`, `challengeBest[id]` |
+| Special dishes | Pressure Dish, Glass Sprint, Burst Lab, Nutrient Bloom | Shrinking elimination arena, lethal glass and paid sprint, three-pellet volleys, or fleeing nutrients and size-gated clumps | `challengeDone[id]`, `challengeBest[id]` |
+| Party Dish | Private shared dish for two signed-in players | Allied cells cannot absorb each other. Motes and rival cells count toward a common goal | Team result |
+
+Pressure Dish counts surviving contestants, including contestants with split cells. The match ends
+when one remains. The safe circle shrinks after ten seconds and cells outside lose mass. Defeated
+players can watch the survivors. If a standoff persists, the circle closes completely at 100 seconds
+and stops replenishing nutrients. In special dishes with pop food, a barb converts popped cells into
+nutrients that anyone can gather. Fatal glass destroys a cell without leaving food. Nutrient clumps
+push smaller cells away and are absorbable after the cell grows large enough.
 
 Difficulty curve: tier 0 (Lagoon) teaches grazing alone, a single timid rival appears at stage 6; tier 1 (Amethyst) is 1–2 rivals; tier 2 (Verdant) adds 2–5 barbs; tier 3 (Cinder) has 2–3 rivals plus barbs at skill 0.45+; tier 4 (Aurora) is 3–4 rivals at 0.55–0.83 with 3–5 barbs and goals up to 297 at the mastery stage. Nothing is locked: every list is fully selectable; badges show completion. Lifetime stats (`rounds`, `goals`, `wins`, `massAbsorbed`, `cellsAbsorbed`, `splits`, `playMs`) accumulate in the save document.
 
@@ -157,11 +166,12 @@ Actions are declared in `starhermit.txt`; players rebind keys and pads in the ru
 | Steer (`up`/`down`/`left`/`right`, group "Steering") | Arrow keys / WASD | Left stick / D-pad | the pointer over the dish (no button needed); a touch drag or tap on the dish | keys and stick set the target 260 units from the centroid in the held direction before every tick (stick magnitude scales it); a pointer move sets the target to the dish point under it, except over the HUD's Pause button and action tray |
 | `split` (group "Actions") | Space | South (A) | HUD **Split** | `cell-split` cue; button disabled when illegal; a refused press prints the reason in the caption strip |
 | `eject` | E | West (X) | HUD **Eject** | `mass-eject` cue, pellet toward the target |
+| `sprint` | Hold Shift | Hold Right Shoulder | Hold **Sprint** in Glass Sprint | Faster steering consumes mass and leaves absorbable pellets |
 | `hint` | H | North (Y) | HUD **Hint** | `hint-ping` cue, cyan ring for 2.6 s, one-line caption |
 | `pause` | Esc / P | Start | HUD **Pause** | pauses / resumes; on menu screens it goes one screen back (results → modes) |
 | Menus | Tab / arrows / Enter | D-pad / South | tap / click | the first control of every screen is focused; the HUD never keeps focus (Space stays Split) |
 
-Steering, Split, Eject and Hint act only while the round runs unpaused on the HUD. A hidden window or tab pauses the round (pause screen) and stops the pad. The simulation advances only on the runtime's fixed steps, so a slow frame or a suspended page never fast-forwards the round.
+Solo simulation advances on fixed steps while the round is active. In Glass Sprint, the solid glass rim is preceded by a shaded band with a dashed inner edge. The HUD tells the player to steer toward the center when one of their cells enters that band. Hold Sprint to pay mass for speed until the control is released. The button lights while held, and the HUD shows how much mass the sprint spent. Burst Lab replaces Eject with a fan of three pellets. A party keeps running on the server while one player opens Options or backgrounds their client.
 
 ## 7. Screens and UI flow
 
@@ -258,18 +268,18 @@ Nine locales: **en-US, en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR, it-IT**
 
 | Feature | How |
 |---|---|
-| Manifest, cover, loader | `starhermit.txt` (engine pin 1.55.0, minor 32, capabilities platform, storage, clipboard); `index.html` + `starhermit-files.json` from `npm run package` |
+| Manifest, cover, loader | `starhermit.txt` (engine pin 1.58.0, minor 58, capabilities platform, storage, clipboard) and `index.html` + `starhermit-files.json` from `npm run package` |
 | Player | `player()`; signing in and out is the runtime's (Sign in with StarHermit calls `requestSignIn`); a session ending shows a toast |
 | Cloud save | `saves`: `{ v: 1, progress }`, saved at every round's end; a conflict merges both devices' progress (`CDStore.mergeProgress`: better stars and bests, every done mark, larger lifetime counters, earliest achievements, later daily streak); a save another device wrote is merged in |
 | Browser-build migration | the JS SDK's slot `game:<slug>` (checksummed `{ sum, payload }` document) shows as foreign: its progress is merged and replaced once (`replaceForeign`), its captions / palette / theme kept where the account has none; the old per-player settings keys are imported the same way and removed (`settings.legacyKeys`, `removeLegacy`) |
 | Game settings | `settings` (game.captions, game.cvdPalette, game.theme), synced with the account |
 | Options | volumes, mute, voice limit, graphics level, frame rate, language, controls, accessibility: the runtime's menu (Options buttons call `openMenu`) |
 | Platform clock | the daily's day from `serverNow()` (read at start and on player change), the device's UTC date while unknown |
-| Leaderboard | signed in, every finished round outside Learn posts its total through `score-script.js` (`leaderboards.submitScore`, which sends `{ type: 'result', scores: { 'high-score': total } }`); the results show posting / rank #N / posted / not posted |
-| Invite | signed in, Invite a friend copies `inviteLink()` with the clipboard capability |
+| Leaderboard | Signed-in solo rounds outside Learn post through `score-script.js`. Party Dish shows a team result |
+| Invite | Players can join a private Party Dish by room code or accept an in-game friend invitation |
 | Device round board | every round goes to `cellulardrift.leaderboards.v1` in device storage (newest 200) |
 | Achievements | local (six keys in the progress); no platform achievements |
-| Sessions, matchmaking, chat, replays, realtime, voice | not used: single player |
+| Party sessions | A two-seat StarHermit room starts an authoritative game session. Each player steers their own cell through the game socket and both receive the same dish and team progress |
 
 ## 13. Technical architecture
 
@@ -331,9 +341,11 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+
+Options › Graphics offers Auto and Custom. Auto uses GPU timings where available to keep the resolution steadier, including on browser WebGPU. Custom lets the player turn down shadows, anti-aliasing, ambient occlusion, bloom, and color grading through the engine menu. The dish and membrane detail still follow the engine's base graphics level.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 

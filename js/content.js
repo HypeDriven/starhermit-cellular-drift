@@ -241,11 +241,48 @@
     }
   ];
 
+  var FEATURED = [
+    {
+      id: 'pressure-dish', name: 'Pressure Dish', theme: 'aurora', seed: 'featured-pressure',
+      description: 'Stay inside the shrinking circle and outlast every rival.',
+      brief: 'The bright circle shrinks. Cells outside it lose mass.',
+      goal: { type: 'last-cell' },
+      params: { arenaRadius: 555, moteCap: 138, rivals: 5, rivalSkill: 0.48, barbs: 3 },
+      features: { elimination: true, popFood: true,
+        safeCircle: { delayTicks: 10 * R.TICK_RATE, shrinkTicks: 52 * R.TICK_RATE, minRadius: 85,
+          holdTicks: 8 * R.TICK_RATE, collapseTicks: 30 * R.TICK_RATE, damagePerTick: 0.46 } }
+    },
+    {
+      id: 'glass-sprint', name: 'Glass Sprint', theme: 'cinder', seed: 'featured-glass',
+      description: 'Sprint to close the gap. Touching the glass destroys your cell.',
+      brief: 'Hold Sprint for a burst of speed that leaves a trail of food.',
+      goal: { type: 'reach-mass', mass: 92 },
+      params: { arenaRadius: 410, moteCap: 125, rivals: 2, rivalSkill: 0.36, barbs: 0, durationTicks: 75 * R.TICK_RATE },
+      features: { fatalGlass: true, sprintEnabled: true, fleeingMotes: true }
+    },
+    {
+      id: 'burst-lab', name: 'Burst Lab', theme: 'amethyst', seed: 'featured-burst',
+      description: 'Fire three pellets at once, paying mass for every pellet.',
+      brief: 'Each Burst fires a fan of three pellets.',
+      goal: { type: 'eject-count', count: 6 },
+      params: { arenaRadius: 410, moteCap: 135, rivals: 0, barbs: 0, durationTicks: 90 * R.TICK_RATE },
+      features: { burstPellets: 3 }
+    },
+    {
+      id: 'nutrient-bloom', name: 'Nutrient Bloom', theme: 'verdant', seed: 'featured-bloom',
+      description: 'Chase fleeing motes and grow large enough to swallow clumps.',
+      brief: 'Large clumps push small cells away. Popped cells leave bright food.',
+      goal: { type: 'reach-mass', mass: 135 },
+      params: { arenaRadius: 500, moteCap: 140, rivals: 3, rivalSkill: 0.38, barbs: 3, durationTicks: 125 * R.TICK_RATE },
+      features: { fleeingMotes: true, clumpCount: 6, popFood: true }
+    }
+  ];
+
   // ---------- Materialize a content descriptor into a rules config
   function toConfig(content, opts) {
     opts = opts || {};
     var p = content.params;
-    return {
+    return Object.assign({
       contentId: content.id,
       contentVersion: content.version || CONTENT_VERSION,
       seed: content.seed,
@@ -262,7 +299,7 @@
       rivals: rivalSet(content.seed, p.rivals || 0, p.rivalSkill || 0.4, 0.12),
       playerName: opts.playerName,
       playerHue: opts.playerHue
-    };
+    }, content.features || {});
   }
 
   // ---------- Offline validators: legality, reachable goals, bounded duration, no soft locks
@@ -323,6 +360,7 @@
     LESSONS: LESSONS,
     PRACTICE: PRACTICE,
     CHALLENGES: CHALLENGES,
+    FEATURED: FEATURED,
     journeyStages: journeyStages,
     dailyFor: dailyFor,
     rivalSet: rivalSet,

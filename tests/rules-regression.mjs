@@ -31,7 +31,7 @@ assert.equal(challenge.cells.length, 1);
 assert.equal(challenge.cells[0].mass, 140, 'forbidden absorption must add prey mass only once');
 assert.equal(challenge.stats.p0.rivalMass, 40);
 
-for (const content of [...C.LESSONS, ...C.journeyStages(), ...C.PRACTICE, ...C.CHALLENGES, C.dailyFor(new Date())]) {
+for (const content of [...C.LESSONS, ...C.journeyStages(), ...C.PRACTICE, ...C.CHALLENGES, ...C.FEATURED, C.dailyFor(new Date())]) {
   assert.deepEqual(C.validateContent(content), [], content.id);
 }
 console.log('Rules regression and all content validation passed.');

@@ -105,6 +105,7 @@
       }
     },
     ".btn-act": {
+      "background": "#103039f2",
       "padding": {
         "top": 10,
         "end": 16,
@@ -112,7 +113,12 @@
         "start": 16
       },
       "minWidth": 64,
-      "minHeight": 44
+      "minHeight": 44,
+      "hovered": { "background": "#194550" },
+      "selected": { "background": "#28606c" }
+    },
+    ".btn-sprint-active": {
+      "selected": { "background": "#276d5d", "border": { "width": 1, "color": "#b5ffdf" } }
     },
     ".btn-title": {
       "text": {
@@ -139,7 +145,7 @@
         "shadow": {
           "y": 1,
           "blur": 3,
-          "color": "#000000b3"
+          "color": "#000000ef"
         }
       }
     },
@@ -150,10 +156,18 @@
         "shadow": {
           "y": 1,
           "blur": 3,
-          "color": "#000000b3"
+          "color": "#000000ef"
         }
       }
     },
+    ".hud-cue": {
+      "background": "#071c26f5",
+      "padding": 5,
+      "radius": 5,
+      "text": { "size": 14.4, "weight": "600" }
+    },
+    ".hud-glass": { "text": { "color": "#ffd3bd" } },
+    ".hud-sprint": { "text": { "color": "#b5ffdf" } },
     ".captions": {
       "background": "#00000073",
       "radius": 8,

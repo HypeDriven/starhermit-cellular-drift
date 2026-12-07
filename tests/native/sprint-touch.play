@@ -1,0 +1,24 @@
+# viewport 390x844
+until 450 =Play
+frames 30
+touch =Play
+until 120 =Special dishes
+frames 23
+touch =Special dishes
+until 100 =Glass Sprint
+frames 20
+touch =Glass Sprint
+until 100 Sprint
+frames 20
+save sprint-normal
+hold ArrowUp
+swipe 241 805 241 805 16
+expect Mass 15
+save sprint-touch-trail
+release ArrowUp
+hold ArrowDown
+frames 8
+release ArrowDown
+frames 10
+expect Mass 15
+save sprint-release

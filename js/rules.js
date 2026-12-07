@@ -41,6 +41,14 @@
   var PELLET_SPEED = 13;
   var PELLET_FRICTION = 0.90;
   var PELLET_SELF_DELAY = 40;               // owner may re-absorb a pellet after this many ticks
+  var BURST_ANGLE_STEP = 0.19;              // radians between the pellets in a volley
+  var SPRINT_MULTIPLIER = 1.55;
+  var SPRINT_MIN_MASS = 11;
+  var SPRINT_TRAIL_MASS = 1;
+  var SPRINT_TRAIL_INTERVAL = 7;
+  var MOTE_FLEE_DISTANCE = 64;
+  var MOTE_FLEE_SPEED = 2.25;
+  var CLUMP_FIT_RATIO = 1.25;
   var BARB_BURST_MASS = 60;                 // cells at/above this mass burst on a barb
   var BARB_RADIUS = 8;
   var BURST_MIN_PIECE = 12;
@@ -81,6 +89,8 @@
   //   arenaRadius, moteCap, moteRespawnPerTick, barbCount,
   //   durationTicks (0 = none), goal {type:'reach-mass'|'survive'|'absorb-cells', mass|count},
   //   noRivalAbsorb (challenge constraint), ejectDisabled, splitDisabled,
+  //   safeCircle {delayTicks, shrinkTicks, minRadius, damagePerTick, holdTicks?, collapseTicks?},
+  //   fatalGlass, elimination, popFood,
   //   rivals: [{name, skill 0..1, hue}], playerName, playerHue
   // }
   function createGame(config) {
@@ -119,12 +129,44 @@
       stats: {}                   // playerId -> counters
     };
 
+    if (config.safeCircle) {
+      var circle = config.safeCircle;
+      var radius = state.arena.radius;
+      state.config.safeCircle = {
+        delayTicks: Math.max(0, Math.floor(isFinite(circle.delayTicks) ? circle.delayTicks : TICK_RATE * 5)),
+        shrinkTicks: Math.max(1, Math.floor(isFinite(circle.shrinkTicks) ? circle.shrinkTicks : TICK_RATE * 55)),
+        minRadius: Math.max(1, Math.min(radius, isFinite(circle.minRadius) ? circle.minRadius : radius * 0.18)),
+        damagePerTick: Math.max(0.01, isFinite(circle.damagePerTick) ? circle.damagePerTick : 0.26)
+      };
+      if (Number.isInteger(circle.collapseTicks) && circle.collapseTicks > 0) {
+        state.config.safeCircle.collapseTicks = circle.collapseTicks;
+        state.config.safeCircle.holdTicks = Math.max(0, Math.floor(isFinite(circle.holdTicks) ? circle.holdTicks : 0));
+      }
+      state.arena.safeRadius = radius;
+    }
+    if (config.fatalGlass) state.config.fatalGlass = true;
+    if (config.elimination) state.config.elimination = true;
+    if (config.popFood) state.config.popFood = true;
+    if (Number.isInteger(config.burstPellets) && config.burstPellets > 1) state.config.burstPellets = Math.min(config.burstPellets, 5);
+    if (config.fleeingMotes) state.config.fleeingMotes = true;
+    if (config.sprintEnabled) state.config.sprintEnabled = true;
+    if (Number.isInteger(config.clumpCount) && config.clumpCount > 0) {
+      state.config.clumpCount = Math.min(config.clumpCount, 24);
+      state.clumps = [];
+    }
+    if (state.config.burstPellets || state.config.sprintEnabled || state.clumps) state.movementEvents = [];
+
     // players: index 0 is the local human
     addPlayer(state, { id: 'p0', name: config.playerName || 'You', kind: 'human', hue: config.playerHue != null ? config.playerHue : 190 });
+    var secondHuman = typeof config.partyPlayerName === 'string' && config.partyPlayerName.length > 0;
+    if (secondHuman) {
+      state.config.party = true;
+      addPlayer(state, { id: 'p1', name: config.partyPlayerName, kind: 'human', hue: 305 });
+    }
     var rivals = config.rivals || [];
     for (var i = 0; i < rivals.length; i++) {
       addPlayer(state, {
-        id: 'p' + (i + 1),
+        id: 'p' + (i + (secondHuman ? 2 : 1)),
         name: rivals[i].name || ('Rival ' + (i + 1)),
         kind: 'ai',
         hue: rivals[i].hue != null ? rivals[i].hue : (i * 47 + 20) % 360,
@@ -138,7 +180,7 @@
     var spawnR = state.arena.radius;
     for (var p = 0; p < state.players.length; p++) {
       var ang = (p / state.players.length) * Math.PI * 2 + r.range(-0.3, 0.3);
-      var d = p === 0 ? spawnR * 0.15 : spawnR * r.range(0.45, 0.75);
+      var d = p === 0 || (secondHuman && p === 1) ? spawnR * 0.15 : spawnR * r.range(0.45, 0.75);
       spawnCell(state, state.players[p].id, Math.cos(ang) * d, Math.sin(ang) * d, START_MASS);
       state.stats[state.players[p].id].spawnedMass = START_MASS;
     }
@@ -149,6 +191,8 @@
 
     // barb clusters (hazards)
     for (var b = 0; b < state.config.barbCount; b++) spawnBarb(state, r);
+
+    for (var k = 0; k < state.config.clumpCount; k++) spawnClump(state, r);
 
     return state;
   }
@@ -174,6 +218,7 @@
       motes: 0, pellets: 0, rivalMass: 0, rivalCells: 0,
       peakMass: 0, spawnedMass: 0, survivedTicks: 0, splits: 0, ejects: 0, barbBursts: 0, merges: 0
     };
+    if (state.config.sprintEnabled) state.players[state.players.length - 1].sprinting = false;
   }
 
   function spawnCell(state, playerId, x, y, mass) {
@@ -193,8 +238,25 @@
 
   function spawnMote(state, r) {
     var ang = r.range(0, Math.PI * 2);
-    var d = Math.sqrt(r.next()) * (state.arena.radius - 12);
-    state.motes.push({ id: state.nextEntityId++, x: Math.cos(ang) * d, y: Math.sin(ang) * d, mass: MOTE_MASS });
+    var rSpawn = state.arena.safeRadius == null ? state.arena.radius - 12 : Math.max(1, state.arena.safeRadius - 12);
+    var d = Math.sqrt(r.next()) * rSpawn;
+    var mote = { id: state.nextEntityId++, x: Math.cos(ang) * d, y: Math.sin(ang) * d, mass: MOTE_MASS };
+    if (state.config.fleeingMotes && mote.id % 6 === 0) mote.fleeing = true;
+    state.motes.push(mote);
+  }
+
+  function spawnClump(state, r) {
+    var mass = Math.round(r.range(14, 33));
+    var radius = radiusOf(mass);
+    var nearby = state.cells.concat(state.barbs, state.clumps);
+    for (var attempt = 0; attempt < 24; attempt++) {
+      var ang = r.range(0, Math.PI * 2);
+      var d = Math.sqrt(r.next()) * (state.arena.radius - radius - 12);
+      var x = Math.cos(ang) * d, y = Math.sin(ang) * d;
+      if (nearby.some(function (e) { return dist2(x, y, e.x, e.y) < 55 * 55; })) continue;
+      state.clumps.push({ id: state.nextEntityId++, x: x, y: y, mass: mass });
+      return;
+    }
   }
 
   function spawnBarb(state, r) {
@@ -263,7 +325,12 @@
   function objectiveMet(state, playerId) {
     var g = state.config.goal;
     var p = playerById(state, playerId);
+    if (g.type === 'party') {
+      var team = partyTotals(state);
+      return !!p && team.alive > 0 && team.motes >= g.motes && team.rivalCells >= g.count;
+    }
     if (!p || !p.alive) return false;
+    if (state.config.elimination) return state.terminalReason === 'last-cell' && state.winnerId === playerId;
     if (g.type === 'reach-mass') return playerMass(state, playerId) >= g.mass;
     if (g.type === 'absorb-cells') return state.stats[playerId].rivalCells >= g.count;
     if (g.type === 'eject-count') return state.stats[playerId].ejects >= g.count;
@@ -289,6 +356,14 @@
       split: { ok: false, reason: 'unknown' },
       eject: { ok: false, reason: 'unknown' }
     };
+    if (state.config.sprintEnabled) {
+      var canSprint = out.alive && out.active && cellsOf(state, playerId).some(function (c) {
+        return c.mass >= SPRINT_MIN_MASS || state.tick < (c.sprintUntil || 0);
+      });
+      out.sprint = canSprint ? { ok: true } : {
+        ok: false, reason: !out.active ? 'round-over' : !out.alive ? 'eliminated' : 'cells-too-small'
+      };
+    }
     if (!out.active) {
       out.setTarget = { ok: false, reason: 'round-over' };
       out.split = { ok: false, reason: 'round-over' };
@@ -319,14 +394,15 @@
     else {
       var mine2 = cellsOf(state, playerId);
       var can = false;
-      for (var j = 0; j < mine2.length; j++) if (mine2[j].mass >= MIN_EJECT_MASS + PELLET_MASS) { can = true; break; }
+      var cost = PELLET_MASS * (state.config.burstPellets || 1);
+      for (var j = 0; j < mine2.length; j++) if (mine2[j].mass >= MIN_EJECT_MASS + cost) { can = true; break; }
       out.eject = can ? { ok: true } : { ok: false, reason: 'cells-too-small' };
     }
     return out;
   }
 
   // ---------- commands
-  // cmd: {type:'setTarget',x,y} | {type:'split'} | {type:'eject'} | {type:'surrender'}
+  // cmd: {type:'setTarget',x,y} | {type:'split'} | {type:'eject'} | {type:'sprint',active:boolean} | {type:'surrender'}
   // Optional cmd.id gives idempotent duplicate rejection per player.
   function applyCommand(state, playerId, cmd) {
     if (!state._seen) state._seen = {};
@@ -341,6 +417,10 @@
     if (state.phase !== 'active') return { ok: false, reason: 'round-over' };
     if (cmd.type === 'surrender') {
       eliminate(state, playerId);
+      if (state.config.party) {
+        checkTerminal(state);
+        return { ok: true };
+      }
       state.terminalReason = 'surrender';
       state.phase = 'terminal';
       finalize(state);
@@ -368,6 +448,11 @@
       p._wantEject = true;
       return { ok: true };
     }
+    if (cmd.type === 'sprint' && state.config.sprintEnabled) {
+      if (typeof cmd.active !== 'boolean') { p.invalidCount++; return { ok: false, reason: 'bad-sprint' }; }
+      p.sprinting = cmd.active;
+      return { ok: true };
+    }
     p.invalidCount++;
     return { ok: false, reason: 'unknown-command' };
   }
@@ -378,25 +463,84 @@
     state.cells = state.cells.filter(function (c) { return c.playerId !== playerId; });
   }
 
+  function markEmptyPlayers(state, reason) {
+    var owners = Object.create(null);
+    for (var i = 0; i < state.cells.length; i++) owners[state.cells[i].playerId] = true;
+    for (var j = 0; j < state.players.length; j++) {
+      var p = state.players[j];
+      if (!p.alive || owners[p.id]) continue;
+      p.alive = false;
+      if (reason) p.eliminatedBy = reason;
+    }
+  }
+
+  function updateSafeCircle(state) {
+    var circle = state.config.safeCircle;
+    if (!circle) return;
+    var progress = Math.max(0, Math.min(1, (state.tick - circle.delayTicks) / circle.shrinkTicks));
+    state.arena.safeRadius = state.arena.radius + (circle.minRadius - state.arena.radius) * progress;
+    if (circle.collapseTicks) {
+      var collapseAt = circle.delayTicks + circle.shrinkTicks + circle.holdTicks;
+      var elapsed = state.tick - collapseAt;
+      if (elapsed > 0) state.arena.safeRadius = circle.minRadius * Math.max(0, 1 - elapsed / circle.collapseTicks);
+    }
+  }
+
+  function applyPressure(state) {
+    var circle = state.config.safeCircle;
+    if (!circle) return;
+    var safe2 = state.arena.safeRadius * state.arena.safeRadius;
+    var anyLost = false;
+    state.cells = state.cells.filter(function (cell) {
+      if (safe2 > 0 && dist2(cell.x, cell.y, 0, 0) <= safe2) return true;
+      cell.mass -= circle.damagePerTick;
+      if (cell.mass > 0) return true;
+      anyLost = true;
+      return false;
+    });
+    if (anyLost) markEmptyPlayers(state, 'pressure');
+  }
+
+  function breakAgainstGlass(state) {
+    if (!state.config.fatalGlass) return;
+    var anyLost = false;
+    state.cells = state.cells.filter(function (cell) {
+      var reach = state.arena.radius - radiusOf(cell.mass);
+      if (reach > 0 && dist2(cell.x, cell.y, 0, 0) < reach * reach) return true;
+      anyLost = true;
+      return false;
+    });
+    // Contact with the glass removes the cell without nutrient drops.
+    if (anyLost) markEmptyPlayers(state, 'glass');
+  }
+
   // ---------- simulation step
   function step(state) {
     if (state.phase !== 'active') return;
     state.tick++;
+    if (state.movementEvents) state.movementEvents.length = 0;
 
+    updateSafeCircle(state);
     aiThink(state);
     applyWishes(state);
     moveCells(state);
+    breakAgainstGlass(state);
+    applyPressure(state);
     movePellets(state);
+    if (state.config.fleeingMotes) fleeMotes(state);
+    if (state.clumps && state.clumps.length) resolveClumps(state);
     absorbMotes(state);
     absorbPellets(state);
     absorbCells(state);
+    breakAgainstGlass(state);
     barbBursts(state);
     recombine(state);
     decay(state);
+    breakAgainstGlass(state);
     respawnMotes(state);
     updateSurvival(state);
     checkTerminal(state);
-    if (state.tick >= MAX_TICKS && state.phase === 'active') {
+    if (state.tick >= MAX_TICKS && state.phase === 'active' && !state.config.elimination) {
       state.phase = 'terminal';
       state.terminalReason = 'time-up';
       finalize(state);
@@ -423,12 +567,13 @@
       var sight = 240 + skill * 160;
       for (var c = 0; c < state.cells.length; c++) {
         var o = state.cells[c];
-        if (o.playerId === p.id) continue;
+        if (o.playerId === p.id || partyAllies(state, p.id, o.playerId)) continue;
         var d2 = dist2(big.x, big.y, o.x, o.y);
         if (o.mass > big.mass * EAT_RATIO && d2 < sight * sight) {
           var w = o.mass / Math.max(1, d2);
           threatX += o.x * w; threatY += o.y * w; threatW += w;
-        } else if (o.mass * EAT_RATIO < big.mass && d2 < preyD2 && d2 < (sight * 0.9) * (sight * 0.9)) {
+        } else if (o.mass * EAT_RATIO < big.mass && d2 < preyD2 && d2 < (sight * 0.9) * (sight * 0.9) &&
+                   !(state.config.party && state.tick < 6 * TICK_RATE && (o.playerId === 'p0' || o.playerId === 'p1'))) {
           prey = o; preyD2 = d2;
         }
       }
@@ -482,6 +627,19 @@
           }
         }
       }
+      // Forecast the membrane's clearance with enough room to turn at speed.
+      // Cells may take a short risk to get away from a larger pursuer.
+      if (state.config.fatalGlass || state.config.safeCircle) {
+        var border = state.arena.safeRadius == null ? state.arena.radius : state.arena.safeRadius;
+        var clearance = Math.max(0, border - radiusOf(big.mass) - 24);
+        if (dist2(big.x, big.y, 0, 0) > clearance * clearance && (p.aiMode !== 'flee' || !state.config.fatalGlass)) {
+          p.target.x = 0;
+          p.target.y = 0;
+          p._wantSplit = false;
+        } else {
+          clampArena(border, p.target, border - clearance);
+        }
+      }
     }
   }
 
@@ -530,28 +688,54 @@
     if (!legal.ok) return 0;
     var mine = cellsOf(state, p.id);
     mine.sort(function (a, b) { return a.id - b.id; });
+    var pelletCount = state.config.burstPellets || 1;
+    var cost = pelletCount * PELLET_MASS;
     var n = 0;
     for (var i = 0; i < mine.length; i++) {
       var c = mine[i];
-      if (c.mass < MIN_EJECT_MASS + PELLET_MASS) continue;
-      c.mass -= PELLET_MASS;
+      if (c.mass < MIN_EJECT_MASS + cost) continue;
+      c.mass -= cost;
       var dx = p.target.x - c.x, dy = p.target.y - c.y;
       var len = Math.sqrt(dx * dx + dy * dy) || 1;
       dx /= len; dy /= len;
       var r0 = radiusOf(c.mass);
-      state.pellets.push({
-        id: state.nextEntityId++,
-        x: c.x + dx * (r0 + 2), y: c.y + dy * (r0 + 2),
-        vx: dx * PELLET_SPEED, vy: dy * PELLET_SPEED,
-        mass: PELLET_MASS, ownerId: p.id, bornTick: state.tick
-      });
-      n++;
+      var angle = pelletCount > 1 ? Math.atan2(dy, dx) : 0;
+      for (var j = 0; j < pelletCount; j++) {
+        var ray = angle + (j - (pelletCount - 1) / 2) * BURST_ANGLE_STEP;
+        var px = pelletCount > 1 ? Math.cos(ray) : dx;
+        var py = pelletCount > 1 ? Math.sin(ray) : dy;
+        state.pellets.push({
+          id: state.nextEntityId++,
+          x: c.x + px * (r0 + 2), y: c.y + py * (r0 + 2),
+          vx: px * PELLET_SPEED, vy: py * PELLET_SPEED,
+          mass: PELLET_MASS, ownerId: p.id, bornTick: state.tick
+        });
+        n++;
+      }
     }
     if (n > 0) {
       p.ejectCooldownUntil = state.tick + EJECT_COOLDOWN_TICKS;
       state.stats[p.id].ejects += n;
+      if (pelletCount > 1) state.movementEvents.push({ type: 'burst-eject', playerId: p.id, count: n });
     }
     return n;
+  }
+
+  function sprintSpeed(state, c, dx, dy, d) {
+    if (d <= 1) return 1;
+    if (state.tick < (c.sprintUntil || 0)) return SPRINT_MULTIPLIER;
+    if (c.mass < SPRINT_MIN_MASS) return 1;
+    c.mass -= SPRINT_TRAIL_MASS;
+    c.sprintUntil = state.tick + SPRINT_TRAIL_INTERVAL;
+    var radius = radiusOf(c.mass) + 3;
+    state.pellets.push({
+      id: state.nextEntityId++,
+      x: c.x - dx / d * radius, y: c.y - dy / d * radius,
+      vx: -dx / d * 1.4, vy: -dy / d * 1.4,
+      mass: SPRINT_TRAIL_MASS, ownerId: c.playerId, bornTick: state.tick, trail: true
+    });
+    state.movementEvents.push({ type: 'sprint-trail', playerId: c.playerId, id: c.id, mass: SPRINT_TRAIL_MASS });
+    return SPRINT_MULTIPLIER;
   }
 
   function moveCells(state) {
@@ -562,6 +746,7 @@
       var dx = p.target.x - c.x, dy = p.target.y - c.y;
       var d = Math.sqrt(dx * dx + dy * dy);
       var speed = speedOf(c.mass);
+      if (p.sprinting) speed *= sprintSpeed(state, c, dx, dy, d);
       // ease off near the target so cells settle instead of orbiting
       var want = d > 1 ? Math.min(speed, d * 0.25) : 0;
       var wx = d > 1 ? dx / d * want : 0;
@@ -572,7 +757,7 @@
       if (Math.abs(c.ix) < 0.01) c.ix = 0;
       if (Math.abs(c.iy) < 0.01) c.iy = 0;
       c.x += c.vx; c.y += c.vy;
-      clampArena(state.arena.radius, c, radiusOf(c.mass));
+      if (!state.config.fatalGlass) clampArena(state.arena.radius, c, radiusOf(c.mass));
     }
     // gentle same-owner overlap separation (soft membrane push)
     for (var a = 0; a < state.cells.length; a++) {
@@ -603,6 +788,63 @@
       if (Math.abs(p.vy) < 0.02) p.vy = 0;
       clampArena(state.arena.radius, p, 2);
     }
+  }
+
+  function fleeMotes(state) {
+    for (var i = 0; i < state.motes.length; i++) {
+      var mote = state.motes[i];
+      if (!mote.fleeing) continue;
+      var nearest = Infinity, dx = 0, dy = 0;
+      for (var j = 0; j < state.cells.length; j++) {
+        var cell = state.cells[j];
+        var distance2 = dist2(mote.x, mote.y, cell.x, cell.y);
+        var reach = MOTE_FLEE_DISTANCE + radiusOf(cell.mass);
+        if (distance2 >= reach * reach || distance2 >= nearest) continue;
+        dx = mote.x - cell.x; dy = mote.y - cell.y;
+        nearest = distance2;
+      }
+      if (!(nearest > 0) || !isFinite(nearest)) continue;
+      var distance = Math.sqrt(nearest);
+      mote.x += dx / distance * MOTE_FLEE_SPEED;
+      mote.y += dy / distance * MOTE_FLEE_SPEED;
+      clampArena(state.arena.radius, mote, 4);
+    }
+  }
+
+  function resolveClumps(state) {
+    var remaining = [];
+    for (var i = 0; i < state.clumps.length; i++) {
+      var clump = state.clumps[i], eaten = false;
+      var radius = radiusOf(clump.mass);
+      for (var j = 0; j < state.cells.length; j++) {
+        var cell = state.cells[j];
+        var radiusCell = radiusOf(cell.mass);
+        var distance2 = dist2(clump.x, clump.y, cell.x, cell.y);
+        if (cell.mass >= clump.mass * CLUMP_FIT_RATIO) {
+          var mouth = radiusCell - radius * EAT_OVERLAP;
+          if (distance2 >= mouth * mouth) continue;
+          cell.mass += clump.mass;
+          state.stats[cell.playerId].motes += 1;
+          state.movementEvents.push({ type: 'clump-eaten', playerId: cell.playerId, id: clump.id, mass: clump.mass });
+          eaten = true;
+          break;
+        }
+        var contact = radius + radiusCell;
+        if (distance2 >= contact * contact) continue;
+        var distance = Math.sqrt(distance2);
+        var nx = distance > 0 ? (cell.x - clump.x) / distance : cell.id % 2 === 0 ? 1 : -1;
+        var ny = distance > 0 ? (cell.y - clump.y) / distance : 0;
+        cell.x = clump.x + nx * (contact + 1);
+        cell.y = clump.y + ny * (contact + 1);
+        var toward = Math.min(0, cell.vx * nx + cell.vy * ny);
+        cell.vx += nx * (1.6 - toward);
+        cell.vy += ny * (1.6 - toward);
+        if (!state.config.fatalGlass) clampArena(state.arena.radius, cell, radiusCell);
+        state.movementEvents.push({ type: 'clump-bump', playerId: cell.playerId, id: clump.id });
+      }
+      if (!eaten) remaining.push(clump);
+    }
+    state.clumps = remaining;
   }
 
   function absorbMotes(state) {
@@ -659,7 +901,7 @@
       for (var j = 0; j < sorted.length; j++) {
         var prey = sorted[j];
         if (prey.id === eater.id || dead[prey.id]) continue;
-        if (prey.playerId === eater.playerId) continue;
+        if (prey.playerId === eater.playerId || partyAllies(state, eater.playerId, prey.playerId)) continue;
         if (eater.mass < prey.mass * EAT_RATIO) continue;
         var pr = radiusOf(prey.mass);
         var reach = er - pr * EAT_OVERLAP;
@@ -684,19 +926,32 @@
     }
     if (Object.keys(dead).length) {
       // record eliminations
-      var ownersAlive = {};
       state.cells = state.cells.filter(function (c) { return !dead[c.id]; });
-      for (var k = 0; k < state.cells.length; k++) ownersAlive[state.cells[k].playerId] = true;
-      for (var pi = 0; pi < state.players.length; pi++) {
-        var pl = state.players[pi];
-        if (pl.alive && !ownersAlive[pl.id]) pl.alive = false;
-      }
+      markEmptyPlayers(state);
+    }
+  }
+
+  function dropPopFood(state, cell) {
+    var count = Math.min(24, Math.ceil(cell.mass / PELLET_MASS));
+    var start = rng(state).range(0, Math.PI * 2);
+    var spread = radiusOf(cell.mass) * 1.9;
+    var mass = cell.mass / count;
+    for (var i = 0; i < count; i++) {
+      var angle = start + i * 2.399963229728653;
+      var d = Math.sqrt((i + 0.5) / count) * spread;
+      var mote = {
+        id: state.nextEntityId++, kind: 'pop', mass: mass,
+        x: cell.x + Math.cos(angle) * d, y: cell.y + Math.sin(angle) * d
+      };
+      clampArena(state.arena.radius, mote, 2);
+      state.motes.push(mote);
     }
   }
 
   function barbBursts(state) {
     if (!state.barbs.length) return;
     var newCells = [];
+    var popped = null;
     for (var i = 0; i < state.cells.length; i++) {
       var c = state.cells[i];
       if (c.mass < BARB_BURST_MASS) continue;
@@ -705,6 +960,13 @@
         var barb = state.barbs[b];
         var hit = dist2(c.x, c.y, barb.x, barb.y) < (cr + barb.radius - 2) * (cr + barb.radius - 2);
         if (!hit) continue;
+        if (state.config.popFood) {
+          if (!popped) popped = Object.create(null);
+          popped[c.id] = true;
+          dropPopFood(state, c);
+          state.stats[c.playerId].barbBursts++;
+          break;
+        }
         // burst into pieces
         var pieces = Math.min(BURST_MAX_PIECES, Math.floor(c.mass / BURST_MIN_PIECE));
         if (pieces < 2) break;
@@ -731,6 +993,10 @@
       }
     }
     for (var n = 0; n < newCells.length; n++) state.cells.push(newCells[n]);
+    if (popped) {
+      state.cells = state.cells.filter(function (c) { return !popped[c.id]; });
+      markEmptyPlayers(state, 'barb');
+    }
   }
 
   function recombine(state) {
@@ -767,6 +1033,7 @@
   }
 
   function respawnMotes(state) {
+    if (state.arena.safeRadius === 0) return;
     state.moteRespawnAcc += state.config.moteRespawnPerTick;
     var r = null;
     while (state.moteRespawnAcc >= 1 && state.motes.length < state.config.moteCap) {
@@ -790,6 +1057,21 @@
 
   function checkTerminal(state) {
     if (state.phase !== 'active') return;
+    if (state.config.elimination) {
+      checkEliminationTerminal(state);
+      return;
+    }
+    if (state.config.party) {
+      var team = partyTotals(state);
+      if (!team.alive) state.terminalReason = 'party-lost';
+      else if (objectiveMet(state, 'p0')) state.terminalReason = 'party-win';
+      else if (state.config.durationTicks > 0 && state.tick >= state.config.durationTicks) state.terminalReason = 'time-up';
+      else return;
+      state.phase = 'terminal';
+      if (state.terminalReason === 'party-win') state.winnerId = state.players[0].alive ? 'p0' : 'p1';
+      finalize(state);
+      return;
+    }
     var human = state.players[0];
     if (!human.alive) {
       state.phase = 'terminal';
@@ -819,6 +1101,33 @@
       state.terminalReason = 'time-up';
       finalize(state);
     }
+  }
+
+  function checkEliminationTerminal(state) {
+    var survivors = state.players.filter(function (p) { return p.alive; });
+    if (survivors.length > 1) return;
+    state.phase = 'terminal';
+    state.terminalReason = survivors.length ? 'last-cell' : 'draw';
+    state.winnerId = survivors.length ? survivors[0].id : null;
+    finalize(state);
+  }
+
+  function partyAllies(state, left, right) {
+    // Rivals stay available to the team rather than removing its targets.
+    if (!state.config.party) return false;
+    return (left === 'p0' || left === 'p1') === (right === 'p0' || right === 'p1');
+  }
+
+  function partyTotals(state) {
+    var players = state.players.filter(function (player) { return player.kind === 'human'; });
+    var totals = { motes: 0, rivalCells: 0, alive: 0 };
+    for (var i = 0; i < players.length; i++) {
+      var player = players[i];
+      totals.motes += state.stats[player.id].motes;
+      totals.rivalCells += state.stats[player.id].rivalCells;
+      if (player.alive) totals.alive++;
+    }
+    return totals;
   }
 
   function finalize(state) {
@@ -873,7 +1182,7 @@
     var prey = null, preyD2 = Infinity;
     for (var k = 0; k < state.cells.length; k++) {
       var o = state.cells[k];
-      if (o.playerId === playerId) continue;
+      if (o.playerId === playerId || partyAllies(state, playerId, o.playerId)) continue;
       var d2 = dist2(big.x, big.y, o.x, o.y);
       if (o.mass > big.mass * EAT_RATIO && d2 < threatD2) { threat = o; threatD2 = d2; }
       if (o.mass * EAT_RATIO < big.mass && d2 < preyD2) { prey = o; preyD2 = d2; }
@@ -901,7 +1210,7 @@
 
   // ---------- serialization
   function serialize(state) {
-    return JSON.parse(JSON.stringify({
+    var snapshot = {
       version: state.version,
       tick: state.tick,
       phase: state.phase,
@@ -912,20 +1221,28 @@
       config: state.config,
       arena: state.arena,
       players: state.players.map(function (p) {
-        return {
+        var row = {
           id: p.id, name: p.name, kind: p.kind, hue: p.hue, skill: p.skill,
           alive: p.alive, invalidCount: p.invalidCount, rank: p.rank,
           target: { x: p.target.x, y: p.target.y },
           ejectCooldownUntil: p.ejectCooldownUntil,
           aiMode: p.aiMode, aiThinkAt: p.aiThinkAt, aiJitterX: p.aiJitterX, aiJitterY: p.aiJitterY
         };
+        if (p.sprinting !== undefined) row.sprinting = p.sprinting;
+        if (p.eliminatedBy) row.eliminatedBy = p.eliminatedBy;
+        if (p._wantSplit) row._wantSplit = true;
+        if (p._wantEject) row._wantEject = true;
+        return row;
       }),
       cells: state.cells, motes: state.motes, pellets: state.pellets, barbs: state.barbs,
       nextEntityId: state.nextEntityId,
       moteRespawnAcc: state.moteRespawnAcc,
       stats: state.stats,
       _seen: state._seen || {}
-    }));
+    };
+    if (state.clumps) snapshot.clumps = state.clumps;
+    if (state.movementEvents) snapshot.movementEvents = state.movementEvents;
+    return JSON.parse(JSON.stringify(snapshot));
   }
 
   function deserialize(obj) {
@@ -939,6 +1256,10 @@
   function stateHash(state) {
     function n(v) { return Math.round(v * 1000); }
     var parts = [state.tick, state.phase, state.rngState, state.nextEntityId];
+    if (state.config.safeCircle) parts.push('pressure', n(state.arena.safeRadius));
+    if (state.config.fatalGlass) parts.push('glass');
+    if (state.config.elimination) parts.push('elimination', state.terminalReason || '', state.winnerId || '');
+    if (state.config.popFood) parts.push('pop-food');
     for (var i = 0; i < state.cells.length; i++) {
       var c = state.cells[i];
       parts.push(c.id, c.playerId, n(c.x), n(c.y), n(c.mass));
@@ -947,6 +1268,22 @@
     for (var pe = 0; pe < state.pellets.length; pe++) parts.push(state.pellets[pe].id, n(state.pellets[pe].x), n(state.pellets[pe].y));
     for (var pl = 0; pl < state.players.length; pl++) {
       parts.push(state.players[pl].id, state.players[pl].alive ? 1 : 0, state.players[pl].invalidCount);
+      if (state.players[pl].eliminatedBy) parts.push(state.players[pl].eliminatedBy);
+    }
+    if (state.config.sprintEnabled) {
+      parts.push('sprint');
+      for (var sp = 0; sp < state.players.length; sp++) parts.push(state.players[sp].sprinting ? 1 : 0);
+      for (var sc = 0; sc < state.cells.length; sc++) parts.push(state.cells[sc].sprintUntil || 0);
+      for (var st = 0; st < state.pellets.length; st++) parts.push(n(state.pellets[st].mass));
+    }
+    if (state.config.burstPellets) parts.push('burst', state.config.burstPellets);
+    if (state.config.fleeingMotes) {
+      parts.push('flee');
+      for (var fm = 0; fm < state.motes.length; fm++) if (state.motes[fm].fleeing) parts.push(state.motes[fm].id);
+    }
+    if (state.clumps) {
+      parts.push('clumps');
+      for (var cl = 0; cl < state.clumps.length; cl++) parts.push(state.clumps[cl].id, n(state.clumps[cl].x), n(state.clumps[cl].y), n(state.clumps[cl].mass));
     }
     return RNG.hashString(parts.join(',')).toString(36);
   }
@@ -978,6 +1315,7 @@
     centroid: centroid,
     rankings: rankings,
     objectiveMet: objectiveMet,
+    partyTotals: partyTotals,
     scoreBreakdown: scoreBreakdown,
     hint: hint,
     serialize: serialize,

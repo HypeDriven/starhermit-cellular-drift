@@ -8,9 +8,8 @@
 // and the drifting plankton scaled within the tier by the level's particle
 // budget against the tier's anchor level (quantum, molecular, terrestrial,
 // galactic), at most 4×, under the Particles tier's caps. The runtime owns
-// what the old Graphics panel did besides: Auto and the level choice, render
-// scale and the pixel-ratio cap, adaptive resolution and the frame-rate
-// limit and readout.
+// Auto and Custom graphics (including effect overrides), render scale,
+// adaptive resolution, and the frame-rate limit and readout.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 

@@ -3,5 +3,6 @@ node_modules/
 *.log
 .DS_Store
 test-results/
+out/
 .tmp-build/
 .starhermit/

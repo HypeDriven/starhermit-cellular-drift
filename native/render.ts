@@ -163,6 +163,20 @@ const glowUniforms = { uColor: { value: new Color(0x4fd8c2) }, uInner: { value: 
 const glowMat = new ShaderMaterial({
   uniforms: glowUniforms, fragmentShader: GLOW_FRAGMENT, transparent: true, depthWrite: false, blending: AdditiveBlending,
 });
+const pressureUniforms = {
+  uSafe: { value: 600 }, uColor: { value: new Color(0xff845f) }, uLight: { value: new Color(0xffe0a1) },
+};
+const pressureMat = new ShaderMaterial({
+  uniforms: pressureUniforms, transparent: true, depthWrite: false,
+  fragmentShader: `
+fn fragment(f: Fragment) -> vec4f {
+  let delta = length(f.world.xy) - uniforms.uSafe;
+  let shade = smoothstep(-1.0, 12.0, delta) * 0.30;
+  let line = (1.0 - smoothstep(1.0, 4.2, abs(delta))) * 0.96;
+  return vec4f(mix(uniforms.uColor, uniforms.uLight, line), max(shade, line));
+}`,
+});
+let pressureMesh: Mesh | null = null;
 
 const hex = (c: Color): string => "#" + c.getHex().toString(16).padStart(6, "0");
 
@@ -226,12 +240,14 @@ function bakedFloor(size: number, detailed: boolean): OffscreenCanvas {
 }
 
 let arenaRadius = 600;
+/** A few tenths of a second of travel before glass contact, even at Sprint speed. */
+export const GLASS_WARNING_DEPTH = 115;
 function buildEnvironment(radius: number): void {
   for (const m of envMeshes) {
     envGroup.remove(m);
     m.geometry.dispose();
     const mat = m.material as Material;
-    if (mat !== causticMat && mat !== glowMat) mat.dispose();
+    if (mat !== causticMat && mat !== glowMat && mat !== pressureMat) mat.dispose();
   }
   envMeshes.length = 0;
   floorTex?.dispose();
@@ -262,16 +278,41 @@ function buildEnvironment(radius: number): void {
   const outside = add(new Mesh(new RingGeometry(radius, radius * 4, 96), new MeshBasicMaterial({ color: theme.bgDeep })));
   outside.position.z = -9;
 
-  const bound = add(new Mesh(new RingGeometry(radius - 2.5, radius + 2.5, 128), new MeshBasicMaterial({
-    color: theme.membrane, transparent: true, opacity: highContrast ? 0.95 : 0.6, side: DoubleSide,
+  const fatalGlass = lastState?.config.fatalGlass === true;
+  const rimColor = fatalGlass ? highContrast ? "#ffd3bd" : "#ff9279" : theme.membrane;
+  const edgeWidth = fatalGlass ? 4.5 : 2.5;
+  const bound = add(new Mesh(new RingGeometry(radius - edgeWidth, radius + 2.5, 128), new MeshBasicMaterial({
+    color: rimColor, transparent: true, opacity: highContrast || fatalGlass ? 0.95 : 0.6, side: DoubleSide,
   })));
   bound.position.z = -8;
 
-  glowUniforms.uColor.value.set(theme.membrane);
+  glowUniforms.uColor.value.set(rimColor);
   glowUniforms.uInner.value = radius + 2.5;
   glowUniforms.uOuter.value = radius + 22;
   const glow = add(new Mesh(new RingGeometry(radius + 2.5, radius + 22, 128, 1), glowMat));
   glow.position.z = -8.2;
+  pressureMesh = lastState?.arena.safeRadius === undefined ? null : add(new Mesh(new CircleGeometry(radius, 128), pressureMat));
+  if (pressureMesh) pressureMesh.position.z = -7;
+
+  if (fatalGlass) {
+    const inner = Math.max(0, radius - GLASS_WARNING_DEPTH);
+    const band = add(new Mesh(new RingGeometry(inner, radius - edgeWidth, 128), new MeshBasicMaterial({
+      color: "#ff825e", transparent: true, opacity: highContrast ? 0.3 : 0.18, depthWrite: false,
+    })));
+    band.position.z = -8.5;
+
+    // The dashed inside edge marks the safe side of the band. The solid rim still sits at the collision radius.
+    const marks: BufferGeometry[] = [];
+    const spacing = 2 * PI / 64;
+    for (let i = 0; i < 64; i++) marks.push(new RingGeometry(inner, inner + 2.25, 3, 1, i * spacing, spacing * 0.48));
+    const dashes = mergeGeometries(marks);
+    for (const mark of marks) mark.dispose();
+    if (dashes) {
+      const line = add(new Mesh(dashes, new MeshBasicMaterial({ color: highContrast ? "#fff0da" : "#ffbf91" })));
+      line.position.z = -8.3;
+    }
+    return;
+  }
 
   const rings: BufferGeometry[] = [];
   for (let i = 1; i <= 4; i++) {
@@ -363,8 +404,15 @@ const moteMat = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, emis
 const pelletMat = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, emissive: 0x444444 });
 const moteMesh = new InstancedMesh(new SphereGeometry(1.5, 8, 6), moteMat, MAX_MOTES);
 const pelletMesh = new InstancedMesh(new SphereGeometry(1.9, 8, 6), pelletMat, MAX_PELLETS);
+const specialMotes = new InstancedMesh(new SphereGeometry(1.7, 5, 4), new MeshBasicMaterial(), MAX_MOTES);
+const clumpMesh = new InstancedMesh(new SphereGeometry(1, 9, 6), new MeshStandardMaterial({
+  color: 0xd8ba76, emissive: 0x46320d, roughness: 0.88,
+}), 24);
+const fleeingMoteColor = new Color(0x76fff0);
+const popMoteColor = new Color(0xffda9c).multiplyScalar(1.25);
 moteMesh.castShadow = true; pelletMesh.castShadow = true;
 moteMesh.count = 0; pelletMesh.count = 0;
+specialMotes.count = 0; clumpMesh.count = 0;
 
 // --- barbs (spiked hazard stars) ------------------------------------------------------------------
 function barbGeometry(): BufferGeometry {
@@ -533,11 +581,13 @@ function updateFrustum(): void {
 interface Snap { x: number; y: number; mass?: number }
 let prevMap = new Map<string, Snap>(), currMap = new Map<string, Snap>();
 let lastState: State | null = null;
+let localCellOwner = "p0";
 function entityMap(state: State): Map<string, Snap> {
   const m = new Map<string, Snap>();
   for (const c of state.cells) m.set("c" + c.id, { x: c.x, y: c.y, mass: c.mass });
   for (const mo of state.motes) m.set("m" + mo.id, { x: mo.x, y: mo.y });
   for (const pe of state.pellets) m.set("e" + pe.id, { x: pe.x, y: pe.y });
+  for (const clump of state.clumps || []) m.set("n" + clump.id, { x: clump.x, y: clump.y });
   return m;
 }
 function lerpPos(id: string, alpha: number, fallback: Snap): Snap {
@@ -550,7 +600,7 @@ function lerpPos(id: string, alpha: number, fallback: Snap): Snap {
 
 function build(): void {
   built = true;
-  scene.add(key, key.target, hemi, ambient, envGroup, cellGroup, moteMesh, pelletMesh, barbGroup, fxPoints, markerGroup, hintGroup);
+  scene.add(key, key.target, hemi, ambient, envGroup, cellGroup, moteMesh, specialMotes, pelletMesh, clumpMesh, barbGroup, fxPoints, markerGroup, hintGroup);
   renderer.camera = camera;
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -558,8 +608,9 @@ function build(): void {
 }
 
 /** Called on every simulation tick with the new snapshot: pops for vanished entities; a new round rebuilds the dish. */
-export function syncState(state: State): void {
-  const newRound = state !== lastState;
+export function syncState(state: State, playerId = "p0", newRound = state !== lastState): void {
+  if (newRound || localCellOwner !== playerId) clearCells();
+  localCellOwner = playerId;
   prevMap = newRound ? new Map() : currMap;
   currMap = entityMap(state);
   if (prevMap.size) {
@@ -680,6 +731,10 @@ export function draw(alpha: number, dt: number, focus: Focus | null, width: numb
   const state = lastState;
   if (!state || !look) { updateFrustum(); return; }
   flushDish();
+  if (pressureMesh) {
+    pressureUniforms.uSafe.value = state.arena.safeRadius ?? state.arena.radius;
+    pressureMesh.visible = pressureUniforms.uSafe.value < state.arena.radius;
+  }
 
   // camera follow with critically damped smoothing
   if (focus) {
@@ -720,7 +775,7 @@ export function draw(alpha: number, dt: number, focus: Focus | null, width: numb
   for (const c of state.cells) {
     seen.add(c.id);
     let view = cellViews.get(c.id);
-    const isPlayer = c.playerId === "p0";
+    const isPlayer = c.playerId === localCellOwner;
     if (!view) {
       view = makeCellView(hueOf(state, c.playerId), isPlayer);
       cellViews.set(c.id, view);
@@ -738,30 +793,43 @@ export function draw(alpha: number, dt: number, focus: Focus | null, width: numb
   }
 
   // motes (instanced)
-  let mi = 0;
+  let mi = 0, si = 0;
   const moteScale = 1 + (reducedMotion ? 0 : Math.sin(time * 2.4) * 0.12);
-  dummyS.set(moteScale, moteScale, moteScale);
   for (const mo of state.motes) {
-    if (mi >= MAX_MOTES) break;
     const pos = lerpPos("m" + mo.id, alpha, mo);
     dummyP.set(pos.x, pos.y, 0.2);
     dummyQ.setFromAxisAngle(zAxis, mo.id);
-    dummyM.compose(dummyP, dummyQ, dummyS);
-    moteMesh.setMatrixAt(mi++, dummyM);
+    const popped = mo.kind === "pop";
+    if ((popped || mo.fleeing) && si < MAX_MOTES) {
+      const s = popped ? Math.min(2.3, 1 + (mo.mass || 1) * 0.2) : 1.3;
+      dummyS.set(s * (mo.fleeing ? 1.3 : 1), s, s * 0.65);
+      dummyM.compose(dummyP, dummyQ, dummyS);
+      specialMotes.setColorAt(si, popped ? popMoteColor : fleeingMoteColor);
+      specialMotes.setMatrixAt(si++, dummyM);
+    } else if (mi < MAX_MOTES) {
+      dummyS.set(moteScale, moteScale, moteScale);
+      dummyM.compose(dummyP, dummyQ, dummyS);
+      moteMesh.setMatrixAt(mi++, dummyM);
+    }
   }
   moteMesh.count = mi;
+  specialMotes.count = si;
+  if (si > 0) {
+    specialMotes.instanceMatrix.needsUpdate = true;
+    if (specialMotes.instanceColor) specialMotes.instanceColor.needsUpdate = true;
+  }
   moteMesh.instanceMatrix.needsUpdate = true;
   moteMat.color.set(theme.motes[0]!);
   moteMat.emissive.set(theme.motes[1]!).multiplyScalar(look.reflections ? 0.6 : 0.3);
 
   // pellets (instanced)
   let pi = 0;
-  dummyS.set(1, 1, 1);
   for (const pe of state.pellets) {
     if (pi >= MAX_PELLETS) break;
     const pos = lerpPos("e" + pe.id, alpha, pe);
     dummyP.set(pos.x, pos.y, 0.3);
     dummyQ.setFromAxisAngle(zAxis, pe.id * 0.7);
+    dummyS.set(pe.trail ? 1.25 : 1, pe.trail ? 0.75 : 1, 1);
     dummyM.compose(dummyP, dummyQ, dummyS);
     pelletMesh.setMatrixAt(pi++, dummyM);
   }
@@ -769,6 +837,20 @@ export function draw(alpha: number, dt: number, focus: Focus | null, width: numb
   if (pi > 0) pelletMesh.instanceMatrix.needsUpdate = true;
   pelletMat.color.set(theme.motes[2] ?? "#ffffff");
   pelletMat.emissive.set(theme.motes[2] ?? "#ffffff").multiplyScalar(look.reflections ? 0.7 : 0.45);
+
+  let ni = 0;
+  for (const food of state.clumps || []) {
+    if (ni >= 24) break;
+    const pos = lerpPos("n" + food.id, alpha, food);
+    const radius = Math.sqrt(food.mass) * 1.2;
+    dummyP.set(pos.x, pos.y, 0.4);
+    dummyQ.setFromAxisAngle(zAxis, food.id);
+    dummyS.set(radius, radius, radius * 0.46);
+    dummyM.compose(dummyP, dummyQ, dummyS);
+    clumpMesh.setMatrixAt(ni++, dummyM);
+  }
+  clumpMesh.count = ni;
+  if (ni > 0) clumpMesh.instanceMatrix.needsUpdate = true;
 
   // barbs: a slow menacing spin
   if (!reducedMotion) for (const v of barbViews) v.rotation.z += dt * 0.35;

@@ -31,9 +31,11 @@ import { Content as C, Rules as R, type Content } from "./classic.ts";
 import * as audio from "./audio.ts";
 import { N, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
+import { party, partyTotals } from "./party.ts";
+import { drawPartyScreen } from "./party-screens.ts";
 import {
-  app, currentContent, doAction, endSession, game, leaveRound, pauseGame, resumeGame, retry, settings, showHint,
-  showModeSelect, showScreen, showTitle, startRound, toast, today, type Mode, type ScreenName,
+  app, approachingGlass, controlledPlayerId, currentContent, currentMode, doAction, endSession, game, leaveRound, openParty, pauseGame, resumeGame, retry, settings, showHint,
+  showModeSelect, showScreen, showTitle, sprinting, startRound, toast, today, visibleSprintSpend, type Mode, type ScreenName,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout
@@ -135,6 +137,7 @@ function medal(size: number): void {
 // ------------------------------------------------------------------ the frame
 /** The HUD's button blocks this frame (window pixels): the pointer over them does not steer. */
 export const hudBlocks: ui.Rect[] = [];
+export let sprintControl: ui.Rect | null = null;
 
 function firstId(name: ScreenName): string | null {
   switch (name) {
@@ -146,6 +149,7 @@ function firstId(name: ScreenName): string | null {
     case "daily": return "btn-daily-begin";
     case "practice": return `item-${C.PRACTICE[0]!.id}`;
     case "challenge": return `item-${C.CHALLENGES[0]!.id}`;
+    case "featured": return `item-${C.FEATURED[0]!.id}`;
     case "pause": return "btn-resume";
     case "result": return "btn-retry";
     default: return null;
@@ -160,6 +164,7 @@ function drawScreensImmediate(): void {
     app.focusNext = false;
   }
   hudBlocks.length = 0;
+  sprintControl = null;
   if (game && (app.screen === "hud" || app.screen === "pause")) hud(L);
   switch (app.screen) {
     case "title": titleScreen(L); break;
@@ -170,6 +175,10 @@ function drawScreensImmediate(): void {
     case "daily": dailyScreen(L); break;
     case "practice": listScreen(L, "practice", N("Practice"), C.PRACTICE, "practice"); break;
     case "challenge": listScreen(L, "challenge", N("Challenges"), C.CHALLENGES, "challenge"); break;
+    case "featured": listScreen(L, "featured", N("Special dishes"), C.FEATURED, "featured"); break;
+    case "party": screen("party", L, 560, drawPartyScreen, (w) => {
+      button({ id: "btn-party-back", text: T("Back"), act: leaveRound }, itemW(w));
+    }); break;
     case "pause": pauseScreen(L); break;
     case "result": resultScreen(L); break;
     default: break;
@@ -191,8 +200,11 @@ function fmtTime(ticks: number): string {
 }
 function objectiveText(): string {
   const g = game!.config.goal;
-  const brief = currentContent && currentContent.brief ? T(currentContent.brief) + " " : "";
-  if (g.type === "reach-mass") return brief + T("Reach {mass} mass. Absorb motes, pellets and smaller cells to grow.", { mass: g.mass ?? 0 });
+  const cue = game!.config.fatalGlass ? currentContent?.description : currentContent?.brief;
+  const brief = cue ? T(cue) + " " : "";
+  if (g.type === "party") return T("Collect motes and absorb rivals together.");
+  if (g.type === "last-cell") return brief + T("Be the last cell in the dish.");
+  if (g.type === "reach-mass") return brief + (game!.config.fatalGlass ? "" : T("Reach {mass} mass. Absorb motes, pellets and smaller cells to grow.", { mass: g.mass ?? 0 }));
   if (g.type === "absorb-cells") return brief + T("Absorb {n} rival cells.", { n: g.count ?? 0 });
   if (g.type === "eject-count") return brief + T("Eject {n} pellets.", { n: g.count ?? 0 });
   if (g.type === "split-then-mass") return brief + T("Split at least {n} time(s), then reach {mass} mass.", { n: g.splits || 1, mass: g.mass ?? 0 });
@@ -202,41 +214,75 @@ function objectiveText(): string {
 function progressText(): string {
   const s = game!;
   if (s.phase === "terminal") return T("Round over.");
-  const mass = Math.floor(R.playerMass(s, "p0"));
+  if (s.config.party) {
+    const team = partyTotals(s), goal = s.config.goal;
+    return T("Team motes {n}/{total} · Rivals {rivals}/{target}", { n: team.motes, total: goal.motes ?? 0, rivals: team.rivalCells, target: goal.count ?? 0 });
+  }
+  const mass = Math.floor(R.playerMass(s, controlledPlayerId));
   let rank = 1;
-  for (const row of R.rankings(s)) if (row.playerId === "p0") rank = row.rank;
+  for (const row of R.rankings(s)) if (row.playerId === controlledPlayerId) rank = row.rank;
   let prog = T("Mass {n}", { n: mass });
   const goal = s.config.goal;
   if (goal.type === "reach-mass" || goal.type === "split-then-mass") prog += " / " + goal.mass;
+  if (goal.type === "eject-count" && s.config.burstPellets) prog += " · " + T("Pellets fired {n}/{total}", { n: s.stats[controlledPlayerId]?.ejects ?? 0, total: goal.count ?? 0 });
   if (s.config.durationTicks > 0) prog += " · " + fmtTime(s.config.durationTicks - s.tick);
-  prog += " · " + T("Rank {rank}/{total}", { rank, total: s.players.length });
+  if (s.config.elimination) prog += " · " + T("{n} left in the dish", { n: s.players.filter(player => player.alive).length });
+  else prog += " · " + T("Rank {rank}/{total}", { rank, total: s.players.length });
+  if (s.arena.safeRadius !== undefined) prog += " · " + T("Safe circle {n}%", { n: Math.round(s.arena.safeRadius / s.arena.radius * 100) });
   return prog;
 }
 function hud(L: Layout): void {
   const s = game!;
   const pad = L.short ? 10 : 16;
   const play = app.screen === "hud";
-  const legal = R.legalActions(s, "p0");
+  const legal = R.legalActions(s, controlledPlayerId);
   // objective and progress, top-left (70ch at most); Pause below them on the right
   const infoW = Math.max(120, Math.min(70 * 8, L.lw - pad * 2));
   const info = ui.place("hud-info", { anchor: "top-start", x: pad, y: pad }, () => {
     para(objectiveText(), infoW, "hud-objective", "hud-objective");
     para(progressText(), infoW, "hud-progress", "hud-progress");
+    if ((s.config.elimination || s.config.party) && !legal.alive && play) para(T("Spectating the surviving cells."), infoW, "hud-progress");
+    if (s.config.party && play) {
+      const mass = T("Mass {n}", { n: Math.floor(R.playerMass(s, controlledPlayerId)) });
+      para(mass + " · " + fmtTime(s.config.durationTicks - s.tick), infoW, "hud-progress");
+      if (party.waiting) para(T("Connecting to the shared dish…"), infoW, "hud-progress");
+      else if (!party.connected) para(T("Reconnecting to the party…"), infoW, "hud-progress");
+    }
   }, { spacing: 4 });
   if (play) {
     const r = ui.place("hud-pause", { anchor: "top-end", x: pad, y: pad + info.height / L.sc + 12 }, () => {
       if (ui.style(__l10nStyle("btn"), __l10nStyle("btn-act")).id("btn-pause").button(T("Pause"))) pauseGame();
     });
     hudBlocks.push(r);
+    const nearGlass = approachingGlass();
+    const spent = visibleSprintSpend();
+    if (nearGlass || spent > 0) {
+      const cueW = Math.max(120, Math.min(infoW, L.lw - pad * 2 - 104));
+      ui.place("hud-cues", { anchor: "top-start", x: pad, y: pad + info.height / L.sc + 12 }, () => {
+        if (nearGlass) para(T("Glass ahead. Steer toward the center."), cueW, ["hud-cue", "hud-glass"], "hud-glass");
+        if (spent > 0) para(T("Sprint · −{n} mass", { n: spent }), cueW, ["hud-cue", "hud-sprint"], "hud-sprint");
+      }, { spacing: 4 });
+    }
   }
   if (!play) return;
-  // the thumb-zone tray, bottom-right
+  const canSprint = !!s.config.sprintEnabled;
+  const compact = canSprint && L.narrow;
+  const partyReady = !s.config.party || party.connected && !party.waiting;
+  const slot = Math.min(94, (L.lw - pad * 2 - 18) / 4);
+  function action(id: string, label: string, disabled: boolean, act?: () => void, selected = false): void {
+    const style: ui.Style | null = compact ? { width: slot, padding: { top: 6, end: 6, bottom: 6, start: 6 } } : null;
+    const content = compact ? () => para(label, slot - 16, null, undefined, true) : undefined;
+    const hit = ui.style(__l10nStyle("btn"), __l10nStyle("btn-act"), __l10nStyle(selected ? "btn-sprint-active" : null), __l10nStyle(style)).id(id).button(label, { disabled, selected, content });
+    if (id === "btn-sprint") sprintControl = ui.lastRect();
+    if (hit) act?.();
+  }
   const r = ui.place("hud-actions", { anchor: "bottom-end", x: pad, y: pad }, () => {
     ui.row("hud-tray", () => {
-      if (ui.style(__l10nStyle("btn"), __l10nStyle("btn-act")).id("btn-split").button(T("Split"), { disabled: !legal.split.ok })) doAction("split");
-      if (ui.style(__l10nStyle("btn"), __l10nStyle("btn-act")).id("btn-eject").button(T("Eject"), { disabled: !legal.eject.ok })) doAction("eject");
-      if (ui.style(__l10nStyle("btn"), __l10nStyle("btn-act")).id("btn-hint").button(T("Hint"))) showHint();
-    }, { spacing: 8, align: "center" });
+      action("btn-split", T("Split"), !partyReady || !legal.split.ok, () => doAction("split"));
+      action("btn-eject", s.config.burstPellets ? T("Burst") : T("Eject"), !partyReady || !legal.eject.ok, () => doAction("eject"));
+      if (canSprint) action("btn-sprint", compact ? T("Hold Sprint") : T("Sprint"), !legal.sprint?.ok && !sprinting, undefined, sprinting);
+      action("btn-hint", T("Hint"), !legal.alive, showHint);
+    }, { spacing: compact ? 6 : 8, align: "center" });
   });
   hudBlocks.push(r);
 }
@@ -337,6 +383,7 @@ function helpScreen(L: Layout): void {
         stick: keys("up", "gamepad"), split: keys("split", "gamepad"), eject: keys("eject", "gamepad"), hint: keys("hint", "gamepad"), pause: keys("pause", "gamepad"),
       }), tw, "help-text");
       para(T("Pause with Esc or the Pause button. Rank is by mass and survival; ties break on objective completion, fewer invalid actions, then faster time."), tw, "help-text");
+      para([T("Sprint"), keys("sprint"), keys("sprint", "gamepad")].join(" · "), tw, "help-text");
     }, { spacing: 12, width: tw });
   }, (w) => {
     button({ id: "btn-help-close", text: T("Close"), act: showTitle }, itemW(w));
@@ -352,6 +399,8 @@ function modesScreen(L: Layout): void {
       { id: "mode-daily", text: T("Daily Challenge"), act: () => showScreen("daily") },
       { id: "mode-practice", text: T("Practice"), act: () => showScreen("practice") },
       { id: "mode-challenge", text: T("Challenge"), act: () => showScreen("challenge") },
+      { id: "mode-featured", text: T("Special dishes"), act: () => showScreen("featured") },
+      { id: "mode-party", text: T("Party Dish"), act: openParty },
     ], itemW(w));
   }, (w) => {
     button({ id: "btn-modes-back", text: T("Back"), act: showTitle }, itemW(w));
@@ -367,7 +416,7 @@ function doneMark(mode: Mode, id: string): string {
     return stars ? T("done") + (stars > 1 ? " ★".repeat(Math.min(3, stars)) : "") : "";
   }
   if (mode === "practice") return p.practiceDone[id] ? T("done") : "";
-  if (mode === "challenge") return p.challengeDone[id] ? T("done") : "";
+  if (mode === "challenge" || mode === "featured") return p.challengeDone[id] ? T("done") : "";
   return "";
 }
 function listScreen(L: Layout, key: string, title: string, items: Content[], mode: Mode): void {
@@ -375,7 +424,7 @@ function listScreen(L: Layout, key: string, title: string, items: Content[], mod
     h2(T(title), `${key}-heading`);
     stack(`${key}-list`, items.map((c) => ({
       id: `item-${c.id}`, text: T(c.name),
-      sub: c.brief ? T(c.brief) : c.description ? T(c.description) : c.mastery ? T("mastery stage") : undefined,
+      sub: mode === "featured" && c.description ? T(c.description) : c.brief ? T(c.brief) : c.description ? T(c.description) : c.mastery ? T("mastery stage") : undefined,
       done: doneMark(mode, c.id) || undefined,
       act: () => startRound(c, mode),
     })), itemW(w));
@@ -398,11 +447,11 @@ function dailyScreen(L: Layout): void {
 
 function pauseScreen(L: Layout): void {
   screen("pause", L, 560, (w) => {
-    h2(T("Paused"), "pause-heading");
+    h2(currentMode === "party" ? T("Party continues") : T("Paused"), "pause-heading");
     const iw = itemW(w);
     stack("pause-actions", [
       { id: "btn-resume", text: T("Resume"), quiet: true, act: resumeGame },
-      { id: "btn-restart", text: T("Restart round"), act: retry },
+      ...(currentMode === "party" ? [] : [{ id: "btn-restart", text: T("Restart round"), act: retry }]),
       { id: "btn-leave", text: T("Leave to modes"), act: leaveRound },
       { id: "btn-pause-options", text: T("Options"), act: () => __l10nOptions() },
     ], iw);
@@ -433,6 +482,10 @@ function resultScreen(L: Layout): void {
       vignetteWidget(aw, Math.min(aw * 432 / 768, L.lh * 0.2));
     }
     h2(T(res.headline), "result-heading");
+    if (res.team) {
+      para(T("Team gathered {n} motes and absorbed {rivals} rivals.", { n: res.team.motes, rivals: res.team.rivalCells }), w, "total", "result-total", true);
+      return;
+    }
     const bw = Math.min(w, 360);
     const ddW = 72;
     ui.grid("breakdown", () => {
@@ -455,14 +508,14 @@ function resultScreen(L: Layout): void {
     }
   }, (w) => {
     const iw = itemW(w);
-    button({ id: "btn-retry", text: T("Retry"), act: retry }, iw);
+    button({ id: "btn-retry", text: res.team ? T("Party Dish") : T("Retry"), act: retry }, iw);
     button({ id: "btn-result-back", text: T("Back to modes"), act: () => { endSession(); showModeSelect(); } }, iw);
   });
 }
 
 export function drawScreens(): void {
   if (app.screen !== "help") { drawScreensImmediate(); return; }
-  const actions = ["up","down","left","right","split","eject","hint","pause"];
+  const actions = ["up","down","left","right","split","eject","sprint","hint","pause"];
   const version = JSON.stringify([(app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);
   ui.retain!("help-screen", version, drawScreensImmediate);
 }

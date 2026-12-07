@@ -1,0 +1,28 @@
+# viewport 390x844
+until 550 =Play
+frames 40
+touch =Play
+until 180 =Party Dish
+frames 30
+touch =Party Dish
+until 400 =Create private party
+frames 20
+touch =Create private party
+until 550 Party code: L00001
+expect 1/2 players ready
+frames 25
+save host-created-room
+until 1400 2/2 players ready
+until 180 =Start together
+frames 25
+touch =Start together
+until 900 Team motes
+frames 35
+touch 367 421
+frames 14
+touch 210 316
+frames 16
+expect Team motes
+save host-steered
+# Keep the loopback backend alive while the other client captures its turn.
+frames 60

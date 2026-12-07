@@ -33,6 +33,7 @@ export function usedKeys() {
   for (const s of C.journeyStages()) keys.add(s.name);
   for (const p of C.PRACTICE) { keys.add(p.name); if (p.description) keys.add(p.description); }
   for (const c of C.CHALLENGES) { keys.add(c.name); if (c.description) keys.add(c.description); }
+  for (const c of C.FEATURED) { keys.add(c.name); if (c.description) keys.add(c.description); if (c.brief) keys.add(c.brief); }
   for (const m of read('js/rules.js').matchAll(/text: '((?:[^'\\]|\\.)*)'/g)) keys.add(m[1].replace(/\\'/g, "'"));
   for (const m of read('js/rules.js').matchAll(/text: \w+ \? '((?:[^'\\]|\\.)*)' : '((?:[^'\\]|\\.)*)'/g)) { keys.add(m[1]); keys.add(m[2]); }
   return [...keys].filter((k) => /[A-Za-z]/.test(k) && !k.startsWith('starhermit.')).sort();
