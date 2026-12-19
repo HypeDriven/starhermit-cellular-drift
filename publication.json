@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:58.65274+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T09:02:40.262458+00:00",
+    "coverArtUpdatedAt": "2026-12-19T18:15:41.000003+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T09:02:40.228099+00:00",
+      "deployedAt": "2026-12-19T18:15:40.94659+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.62.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Guide a growing cell through a petri dish, collecting nutrients and outmaneuvering hungry rivals and hazards.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T09:02:40.460Z",
-  "sourceCommit": "0e4278a4b3491ef490aa2b7945ad2bad7159cbd1",
-  "bytesReceived": 3071323,
-  "archiveSha256": "68379d8e0cf43e071fd4398df399cc5b37119ca0f6d95a29305cb73b065bf756",
+  "publishedAt": "2026-12-19T18:15:41.164Z",
+  "sourceCommit": "f42119addee6a0c18628c8b4c24e625cba855d90",
+  "bytesReceived": 3071260,
+  "archiveSha256": "6ea6af4eeb447f5b3b213dafa294e75c179898e57a85d7d25da207d2dc9e54e3",
   "indexSha256": "176f915c506e76ed71316a9f9537d4053ca93d3d509540e7fa47198f4da2776c",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3071323,
+    "bytesReceived": 3071260,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.62.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
